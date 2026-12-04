@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en-US">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="theme-color" content="#021025">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="uiOS">
+<meta name="application-name" content="uiOS">
+<title>uiOS</title>
+<style>
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { background: #1a1a1a; margin: 0; font-family: Arial, sans-serif; color: white; }
+#app { display: flex; flex-direction: column; height: 100vh; height: 100dvh; padding-bottom: env(safe-area-inset-bottom); }
+.main-header { position: relative; flex: 0 0 100px; padding: 0 6px; font-size: 72px; line-height: 100px; text-align: right; white-space: nowrap; overflow: hidden; }
+#mode { position: absolute; left: 8px; top: 8px; font: bold 12px Arial; color: #bbb; background: none; border: 1px solid #555; border-radius: 5px; padding: 5px 8px; cursor: pointer; }
+#memory { position: absolute; left: 10px; bottom: 4px; font-size: 12px; line-height: 1; color: #bbb; }
+.main-section { flex: 1; min-height: 0; display: flex; gap: 3px; padding: 0 3px 3px; }
+.section-div { display: grid; gap: 3px; grid-template-rows: repeat(5, minmax(0, 1fr)); min-width: 0; }
+.advanced { display: none; flex: 3; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.basic { flex: 4; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+#app.scientific .advanced { display: grid; }
+button.key { border: 0; padding: 0; border-radius: 5px; font: bolder 36px Arial; color: white; cursor: pointer; touch-action: manipulation; user-select: none; -webkit-tap-highlight-color: transparent; }
+#app.scientific button.key { font-size: clamp(14px, 3.6vw, 30px); }
+.key sup, .key sub { font-size: .6em; line-height: 0; }
+.a { background: #bbb; }
+.b { background: #777; }
+.c { background: #f9800f; }
+.wide { grid-column: span 2; }
+button.key:active, button.key.pressed { filter: brightness(1.3); }
+.c.active { background: white; color: #f9800f; }
+button.key:disabled { cursor: default; filter: none; }
+button:focus-visible { outline: 2px solid white; outline-offset: -4px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <main class="body-main" style="display:contents">
+    <header class="main-header">
+      <button id="mode" type="button"></button>
+      <span id="memory"></span>
+      <output id="display" aria-live="polite">0</output>
+    </header>
+    <section class="main-section">
+      <div class="advanced calc-scientific section-div" id="advanced"></div>
+      <div class="basic calc-standard section-div" id="basic"></div>
+    </section>
+  </main>
+</div>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+
+// [label, action, class]; a null entry is a blank key, as in the source markup
+const SCIENTIFIC = [
+  null, ['m-','m-'], ['mr','mr'],
+  null, ['e<sup>x</sup>','exp'], ['10<sup>x</sup>','pow10'],
+  null, ['ln','ln'], ['log<sub>10</sub>','log'],
+  null, ['e','e'], ['EE','op:E'],
+  null, ['&#x0227;',null], ['Rand','rand']
+];
+const BASIC = [
+  ['AC','clear','a'], ['+/-','sign','a'], ['%','percent','a'], ['÷','op:/','c'],
+  ['7','7','b'], ['8','8','b'], ['9','9','b'], ['x','op:*','c'],
+  ['4','4','b'], ['5','5','b'], ['6','6','b'], ['-','op:-','c'],
+  ['1','1','b'], ['2','2','b'], ['3','3','b'], ['+','op:+','c'],
+  ['0','0','b wide'], ['.','.','b'], ['=','equals','c']
+];
+
+function build(root, keys) {
+  for (const k of keys) {
+    const [label, action, cls = 'a'] = k || ['', null];
+    const el = document.createElement('button');
+    el.type = 'button';
+    el.className = 'key ' + cls;
+    el.innerHTML = label;               // static labels only
+    if (action) el.dataset.action = action;
+    else { el.disabled = true; if (!label) el.setAttribute('aria-hidden', 'true'); }
+    root.appendChild(el);
+  }
+}
+
+/* ---- engine ---- */
+const PREC = { '+':1, '-':1, '*':2, '/':2, 'E':3 };
+const APPLY = {
+  '+': (a,b) => a + b, '-': (a,b) => a - b,
+  '*': (a,b) => a * b, '/': (a,b) => a / b,
+  'E': (a,b) => a * Math.pow(10, b)
+};
+let s, memory = 0;
+function reset() { s = { entry: '0', typing: false, hasValue: true, tokens: [], repeat: null, error: false }; }
+const value = () => Number(s.entry);
+function setValue(n) {
+  if (!Number.isFinite(n)) { reset(); s.error = true; return; }
+  s.entry = String(Number(n.toPrecision(12)));
+  s.typing = false; s.hasValue = true;
+}
+// tokens alternate number, operator, number ...; respects precedence
+function evaluate(tokens) {
+  const nums = [tokens[0]], ops = [];
+  const reduce = () => { const b = nums.pop(), a = nums.pop(); nums.push(APPLY[ops.pop()](a, b)); };
+  for (let i = 1; i < tokens.length; i += 2) {
+    while (ops.length && PREC[ops[ops.length-1]] >= PREC[tokens[i]]) reduce();
+    ops.push(tokens[i]); nums.push(tokens[i+1]);
+  }
+  while (ops.length) reduce();
+  return nums[0];
+}
+function digit(d) {
+  if (!s.typing) { s.entry = d === '.' ? '0.' : d; s.typing = true; s.hasValue = true; return; }
+  if (d === '.' && s.entry.includes('.')) return;
+  if (s.entry.replace(/\D/g, '').length >= 12 && d !== '.') return;
+  if (s.entry === '0' && d !== '.') s.entry = d;
+  else if (s.entry === '-0' && d !== '.') s.entry = '-' + d;
+  else s.entry += d;
+}
+function operator(op) {
+  if (!s.hasValue && s.tokens.length) { s.tokens[s.tokens.length-1] = op; return; }
+  s.tokens.push(value(), op);
+  s.typing = false; s.hasValue = false; s.repeat = null;
+  // show the running result of whatever binds at least as tightly as op
+  let start = s.tokens.length - 2;
+  while (start >= 2 && PREC[s.tokens[start-1]] >= PREC[op]) start -= 2;
+  const shown = evaluate(s.tokens.slice(start, -1));
+  if (!Number.isFinite(shown)) { setValue(shown); return; }
+  s.entry = String(Number(shown.toPrecision(12)));
+}
+function equals() {
+  if (s.tokens.length) {
+    const all = [...s.tokens, value()];
+    s.repeat = [all[all.length-2], all[all.length-1]];
+    s.tokens = [];
+    setValue(evaluate(all));
+  } else if (s.repeat) setValue(APPLY[s.repeat[0]](value(), s.repeat[1]));
+  else setValue(value());
+}
+function percent() {
+  const op = s.tokens[s.tokens.length-1];
+  const base = (op === '+' || op === '-') ? evaluate(s.tokens.slice(0, -1)) : 1;
+  setValue(base * value() / 100);
+}
+function press(action) {
+  if (s.error) { reset(); if (action === 'clear') return render(); }
+  if (/^[\d.]$/.test(action)) digit(action);
+  else if (action.startsWith('op:')) operator(action.slice(3));
+  else switch (action) {
+    case 'clear': reset(); break;
+    case 'equals': equals(); break;
+    case 'percent': percent(); break;
+    case 'sign':
+      if (!s.hasValue) { s.entry = '-0'; s.typing = true; s.hasValue = true; }
+      else s.entry = s.entry.startsWith('-') ? s.entry.slice(1) : '-' + s.entry;
+      break;
+    case 'back':
+      if (s.typing) { s.entry = s.entry.slice(0, -1); if (s.entry === '' || s.entry === '-') s.entry = '0'; }
+      break;
+    case 'exp': setValue(Math.exp(value())); break;
+    case 'pow10': setValue(Math.pow(10, value())); break;
+    case 'ln': setValue(Math.log(value())); break;
+    case 'log': setValue(Math.log10(value())); break;
+    case 'e': setValue(Math.E); break;
+    case 'rand': setValue(Math.random()); break;
+    case 'm-': memory -= value(); s.typing = false; break;
+    case 'mr': setValue(memory); break;
+  }
+  render();
+}
+
+/* ---- view ---- */
+function render() {
+  const d = $('display');
+  d.textContent = s.error ? 'Error' : s.entry;
+  $('memory').textContent = memory ? 'M' : '';
+  const box = d.parentElement;
+  let size = 72;
+  d.style.fontSize = size + 'px';
+  while (d.offsetWidth > box.clientWidth - 12 && size > 20) d.style.fontSize = (size -= 2) + 'px';
+  const pending = !s.hasValue && s.tokens[s.tokens.length-1];
+  document.querySelectorAll('[data-action^="op:"]').forEach(k => k.classList.toggle('active', k.dataset.action === 'op:' + pending));
+}
+// hash routing: #/ (standard) and #/scientific
+function route() {
+  const sci = location.hash === '#/scientific';
+  $('app').classList.toggle('scientific', sci);
+  $('mode').textContent = sci ? 'Standard' : 'Scientific';
+  render();
+}
+$('mode').addEventListener('click', () => {
+  const next = $('app').classList.contains('scientific') ? '#/' : '#/scientific';
+  try { location.hash = next; } catch (_) {}
+});
+document.querySelector('.main-section').addEventListener('click', e => {
+  const k = e.target.closest('button[data-action]');
+  if (k) press(k.dataset.action);
+});
+const KEYS = { '+':'op:+', '-':'op:-', '*':'op:*', 'x':'op:*', '/':'op:/', 'Enter':'equals', '=':'equals', 'Escape':'clear', '%':'percent', 'Backspace':'back' };
+document.addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === 'Enter' && e.target.id === 'mode') return;
+  const a = /^[\d.]$/.test(e.key) ? e.key : KEYS[e.key];
+  if (!a) return;
+  e.preventDefault();
+  press(a);
+});
+window.addEventListener('hashchange', route);
+window.addEventListener('resize', render);
+build($('advanced'), SCIENTIFIC);
+build($('basic'), BASIC);
+reset();
+route();
+</script>
+</body>
+</html>
